@@ -31,6 +31,18 @@ on:
       platform:
         required: true
         type: string
+      runs-on:
+        required: false
+        type: string
+        default: 'ubuntu-22.04'
+      container-image:
+        required: false
+        type: string
+        default: 'ubuntu:18.04'
+      bootjdk-platform:
+        required: false
+        type: string
+        default: 'linux-x64'
       extra-conf-options:
         required: false
         type: string
@@ -65,20 +77,28 @@ on:
 jobs:
   build-linux:
     name: build
-    runs-on: ubuntu-22.04
+    runs-on: ${{ inputs.runs-on }}
     container:
       #image: debian:buster
-      image: ubuntu:18.04
+      image: ${{ inputs.container-image }}
       # GitHub forces JavaScript actions onto Node 24, whose official builds
       # need glibc >= 2.28, but Ubuntu 18.04 has glibc 2.27.  So we mount
       # over the runner's Node 24 with an unofficial glibc 2.17 build of
       # Node 24, which we install in the first step below.
+      #
+      # There is no glibc 2.17 build of Node 24 for aarch64, so there we use
+      # the official build, and main.yml picks a container with a new enough
+      # glibc.
       volumes:
         - /node24-glibc217:/node24-glibc217:rw,rshared
         - /node24-glibc217:/__e/node24:ro,rshared
     env:
-      NODE24_GLIBC217_VERSION: v24.22.2
-      NODE24_GLIBC217_SHA256: 2644f0845671e149b8b0705a4fdcca2993995348618dc98c681ba0c7cdf604d2
+      # Without this, installing tzdata prompts for a time zone on Ubuntu 20.04,
+      # which can hang the job
+      DEBIAN_FRONTEND: noninteractive
+      NODE24_VERSION: v24.22.2
+      NODE24_X64_GLIBC217_SHA256: 2644f0845671e149b8b0705a4fdcca2993995348618dc98c681ba0c7cdf604d2
+      NODE24_ARM64_SHA256: eb187837a2230d4047161ac0be008584e16b46f726e9c9490ee35dc6b17d9ba8
 
     strategy:
       fail-fast: false
@@ -99,11 +119,26 @@ jobs:
           sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
 
       # This must come before any JavaScript actions (see container comment above)
-      - name: 'Install Node 24 built for glibc 2.17'
+      - name: 'Install Node 24 that works with the container glibc'
         run: |
-          tarball="node-${NODE24_GLIBC217_VERSION}-linux-x64-glibc-217.tar.xz"
-          curl -fsSL -o "/tmp/$tarball" "https://unofficial-builds.nodejs.org/download/release/${NODE24_GLIBC217_VERSION}/$tarball"
-          echo "${NODE24_GLIBC217_SHA256}  /tmp/$tarball" | sha256sum -c -
+          case "$(uname -m)" in
+            x86_64)
+              tarball="node-${NODE24_VERSION}-linux-x64-glibc-217.tar.xz"
+              base_url="https://unofficial-builds.nodejs.org/download/release"
+              sha256="${NODE24_X64_GLIBC217_SHA256}"
+              ;;
+            aarch64)
+              tarball="node-${NODE24_VERSION}-linux-arm64.tar.xz"
+              base_url="https://nodejs.org/dist"
+              sha256="${NODE24_ARM64_SHA256}"
+              ;;
+            *)
+              echo "No Node 24 build configured for $(uname -m)" >&2
+              exit 1
+              ;;
+          esac
+          curl -fsSL -o "/tmp/$tarball" "$base_url/${NODE24_VERSION}/$tarball"
+          echo "$sha256  /tmp/$tarball" | sha256sum -c -
           tar -xJf "/tmp/$tarball" --strip-components 1 -C /node24-glibc217
           rm -f "/tmp/$tarball"
           /__e/node24/bin/node --version
@@ -115,7 +150,7 @@ jobs:
         id: bootjdk
         uses: ./.github/actions/get-bootjdk
         with:
-          platform: linux-x64
+          platform: ${{ inputs.bootjdk-platform }}
 
       - name: 'Get JTReg'
         id: jtreg
@@ -143,7 +178,7 @@ jobs:
           fi
           sudo apt-get update
           sudo apt-get install -f -y aptitude
-          sudo apt-get install --only-upgrade apt
+          sudo apt-get install -y --only-upgrade apt
           sudo apt-get install -y gcc-${{ inputs.gcc-major-version }}${{ inputs.gcc-package-suffix }} g++-${{ inputs.gcc-major-version }}${{ inputs.gcc-package-suffix }} libxrandr-dev${{ steps.arch.outputs.suffix }} libxtst-dev${{ steps.arch.outputs.suffix }} libcups2-dev${{ steps.arch.outputs.suffix }} libasound2-dev${{ steps.arch.outputs.suffix }} ${{ inputs.apt-extra-packages }}
           #sudo apt-get install -y gcc-${{ inputs.gcc-major-version }}${{ inputs.gcc-package-suffix }}=${{ inputs.apt-gcc-version }} g++-${{ inputs.gcc-major-version }}${{ inputs.gcc-package-suffix }}=${{ inputs.apt-gcc-version }} libxrandr-dev${{ steps.arch.outputs.suffix }} libxtst-dev${{ steps.arch.outputs.suffix }} libcups2-dev${{ steps.arch.outputs.suffix }} libasound2-dev${{ steps.arch.outputs.suffix }} ${{ inputs.apt-extra-packages }}
           #sudo aptitude -y install gcc-10 g++-10 libxrandr-dev libxtst-dev libcups2-dev libcupsimage2-dev libasound2-dev ${{ inputs.apt-extra-packages }}
@@ -208,7 +243,7 @@ jobs:
 
       - name: 'Release'
         uses: softprops/action-gh-release@v3
-        id: tsrelease-linux-x64
+        id: tsrelease-linux
         # Only make releases for this platform's tag pushes (see main.yml).
         # The docs job also uses this workflow with platform linux-x64; don't
         # let it clobber the linux-x64 release with an empty tarball.
