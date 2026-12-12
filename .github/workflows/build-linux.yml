@@ -31,6 +31,14 @@ on:
       platform:
         required: true
         type: string
+      runs-on:
+        required: false
+        type: string
+        default: 'ubuntu-22.04'
+      bootjdk-platform:
+        required: false
+        type: string
+        default: 'linux-x64'
       extra-conf-options:
         required: false
         type: string
@@ -65,20 +73,12 @@ on:
 jobs:
   build-linux:
     name: build
-    runs-on: ubuntu-22.04
+    runs-on: ${{ inputs.runs-on }}
     container:
-      #image: debian:buster
-      image: ubuntu:18.04
-      # GitHub forces JavaScript actions onto Node 24, whose official builds
-      # need glibc >= 2.28, but Ubuntu 18.04 has glibc 2.27.  So we mount
-      # over the runner's Node 24 with an unofficial glibc 2.17 build of
-      # Node 24, which we install in the first step below.
-      volumes:
-        - /node24-glibc217:/node24-glibc217:rw,rshared
-        - /node24-glibc217:/__e/node24:ro,rshared
+      image: debian:bookworm
     env:
-      NODE24_GLIBC217_VERSION: v24.22.2
-      NODE24_GLIBC217_SHA256: 2644f0845671e149b8b0705a4fdcca2993995348618dc98c681ba0c7cdf604d2
+      # Without this, package installs (e.g. tzdata) can prompt and hang the job
+      DEBIAN_FRONTEND: noninteractive
 
     strategy:
       fail-fast: false
@@ -93,20 +93,7 @@ jobs:
       - name: 'Install some dependencies'
         run: |
           apt-get update
-          apt-get install -y build-essential git wget curl xz-utils sudo unzip zip openjdk-11-jdk autoconf libfreetype6-dev libcups2-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev libasound2-dev libffi-dev file binutils libfontconfig-dev
-          # If we really need gcc-10, we can get it from this PPA:
-          apt-get install -y software-properties-common
-          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
-
-      # This must come before any JavaScript actions (see container comment above)
-      - name: 'Install Node 24 built for glibc 2.17'
-        run: |
-          tarball="node-${NODE24_GLIBC217_VERSION}-linux-x64-glibc-217.tar.xz"
-          curl -fsSL -o "/tmp/$tarball" "https://unofficial-builds.nodejs.org/download/release/${NODE24_GLIBC217_VERSION}/$tarball"
-          echo "${NODE24_GLIBC217_SHA256}  /tmp/$tarball" | sha256sum -c -
-          tar -xJf "/tmp/$tarball" --strip-components 1 -C /node24-glibc217
-          rm -f "/tmp/$tarball"
-          /__e/node24/bin/node --version
+          apt-get install -y build-essential git wget curl xz-utils sudo unzip zip autoconf libfreetype6-dev libcups2-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev libasound2-dev libffi-dev file binutils libfontconfig-dev
 
       - name: 'Checkout the JDK source'
         uses: actions/checkout@v7
@@ -115,7 +102,7 @@ jobs:
         id: bootjdk
         uses: ./.github/actions/get-bootjdk
         with:
-          platform: linux-x64
+          platform: ${{ inputs.bootjdk-platform }}
 
       - name: 'Get JTReg'
         id: jtreg
@@ -143,7 +130,7 @@ jobs:
           fi
           sudo apt-get update
           sudo apt-get install -f -y aptitude
-          sudo apt-get install --only-upgrade apt
+          sudo apt-get install -y --only-upgrade apt
           sudo apt-get install -y gcc-${{ inputs.gcc-major-version }}${{ inputs.gcc-package-suffix }} g++-${{ inputs.gcc-major-version }}${{ inputs.gcc-package-suffix }} libxrandr-dev${{ steps.arch.outputs.suffix }} libxtst-dev${{ steps.arch.outputs.suffix }} libcups2-dev${{ steps.arch.outputs.suffix }} libasound2-dev${{ steps.arch.outputs.suffix }} ${{ inputs.apt-extra-packages }}
           #sudo apt-get install -y gcc-${{ inputs.gcc-major-version }}${{ inputs.gcc-package-suffix }}=${{ inputs.apt-gcc-version }} g++-${{ inputs.gcc-major-version }}${{ inputs.gcc-package-suffix }}=${{ inputs.apt-gcc-version }} libxrandr-dev${{ steps.arch.outputs.suffix }} libxtst-dev${{ steps.arch.outputs.suffix }} libcups2-dev${{ steps.arch.outputs.suffix }} libasound2-dev${{ steps.arch.outputs.suffix }} ${{ inputs.apt-extra-packages }}
           #sudo aptitude -y install gcc-10 g++-10 libxrandr-dev libxtst-dev libcups2-dev libcupsimage2-dev libasound2-dev ${{ inputs.apt-extra-packages }}
@@ -208,7 +195,7 @@ jobs:
 
       - name: 'Release'
         uses: softprops/action-gh-release@v3
-        id: tsrelease-linux-x64
+        id: tsrelease-linux
         # Only make releases for this platform's tag pushes (see main.yml).
         # The docs job also uses this workflow with platform linux-x64; don't
         # let it clobber the linux-x64 release with an empty tarball.
